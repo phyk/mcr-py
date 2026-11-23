@@ -18,3 +18,4 @@ data
 .mcp.json
 .repowise-workspace.yaml
 .claude
+mcr-rust
