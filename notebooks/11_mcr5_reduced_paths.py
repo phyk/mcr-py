@@ -29,10 +29,10 @@ from mcr_py.visualize.routes import visualize_origin_routes
 # each city's walking start-node parquet (`start_nodes/<city>/walking.parquet`).
 TARGET_H3_CELLS = {
     "cologne": [
-       "891fa18aba7ffff",
+        "891fa18aba7ffff",
         "891fa19a9dbffff",
         "891fa1894d7ffff",
-       "891fa19a1a7ffff",
+        "891fa19a1a7ffff",
         "891fa18b22fffff",
         "891fa188213ffff",
         "891fa188283ffff",
@@ -133,4 +133,5 @@ if __name__ == "__main__":
                 output_path=viz_dir / f"{city_name}_routes_{cell_id}.html",
                 zoom=13,
                 gtfs_dir=base_directory / "gtfs_clean" / city_name,
+                pt_start_times=settings["modes"]["public_transport"]["start_times"],
             )

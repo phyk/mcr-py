@@ -12,7 +12,8 @@ For each sampled H3 origin cell this script builds one HTML file containing:
     Public-transport route legs are coloured by vehicle type and show the line.
   - Start location: amber marker for the origin walking node.
   - POIs: colour-coded markers for every POI in the pruned area; hover a
-    marker to see its category.
+    marker to see its category plus time ([H:]MM:SS.mmm) and
+    cost (€) of the min-time label per scenario.
 
 Layers are toggleable in the control panel (top-right).
 
@@ -20,6 +21,7 @@ Output: data/20260619/visualize/cologne_routes_<cell_id>.html (one per cell)
 """
 
 import pathlib
+import tomllib
 
 from mcr_py.visualize.routes import visualize_origin_routes
 
@@ -43,6 +45,8 @@ GTFS_DIR = DATA_DIR / "gtfs_clean" / "cologne"
 OUTPUT_DIR = DATA_DIR / "visualize"
 
 if __name__ == "__main__":
+    with open(pathlib.Path(__file__).parent / "config.toml", "rb") as f:
+        pt_start_times = tomllib.load(f)["modes"]["public_transport"]["start_times"]
     for cell_id in CELLS:
         output_path = OUTPUT_DIR / f"cologne_routes_{cell_id}.html"
         print(f"Rendering {cell_id} ...", end=" ", flush=True)
@@ -54,5 +58,6 @@ if __name__ == "__main__":
             output_path=output_path,
             zoom=13,
             gtfs_dir=GTFS_DIR,
+            pt_start_times=pt_start_times,
         )
         print(f"saved → {output_path.name}")
