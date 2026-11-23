@@ -86,15 +86,12 @@ def snap_start_nodes_to_network(
         zip(walking_nodes["osm_id"].to_list(), walking_nodes["rx_node_id"].to_list())
     )
     mode_coord: dict[int, tuple[float, float]] = {
-        row["osm_id"]: (row["lat"], row["long"])
-        for row in mode_nodes.iter_rows(named=True)
+        row["osm_id"]: (row["lat"], row["long"]) for row in mode_nodes.iter_rows(named=True)
     }
 
     # Seed: every mode node that is also a walking node
     sources: list[tuple[float, int, int]] = [
-        (0.0, osm_to_rx[osm_id], osm_id)
-        for osm_id in mode_osm_ids
-        if osm_id in osm_to_rx
+        (0.0, osm_to_rx[osm_id], osm_id) for osm_id in mode_osm_ids if osm_id in osm_to_rx
     ]
 
     # Multi-source Dijkstra on the reversed walking graph.
@@ -209,23 +206,32 @@ def build_start_nodes(
         # Null out all pickup fields when the mode node falls outside the origin
         # H3 hex. All four columns are cleared together so the h3mapping file
         # stays consistent (no orphaned coordinates for a null pickup id).
-        outside_hex = (
-            pl.col("pickup_osm_node_id").is_not_null()
-            & (
-                plh3.latlng_to_cell(
-                    pl.col("pickup_lat"),
-                    pl.col("pickup_lon"),
-                    resolution,
-                    return_dtype=pl.String,
-                )
-                != pl.col("h3_cell_id")
+        outside_hex = pl.col("pickup_osm_node_id").is_not_null() & (
+            plh3.latlng_to_cell(
+                pl.col("pickup_lat"),
+                pl.col("pickup_lon"),
+                resolution,
+                return_dtype=pl.String,
             )
+            != pl.col("h3_cell_id")
         )
         mapping = mapping.with_columns(
-            pl.when(outside_hex).then(pl.lit(None, dtype=pl.UInt64)).otherwise(pl.col("pickup_osm_node_id")).alias("pickup_osm_node_id"),
-            pl.when(outside_hex).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col("pickup_dist")).alias("pickup_dist"),
-            pl.when(outside_hex).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col("pickup_lat")).alias("pickup_lat"),
-            pl.when(outside_hex).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col("pickup_lon")).alias("pickup_lon"),
+            pl.when(outside_hex)
+            .then(pl.lit(None, dtype=pl.UInt64))
+            .otherwise(pl.col("pickup_osm_node_id"))
+            .alias("pickup_osm_node_id"),
+            pl.when(outside_hex)
+            .then(pl.lit(None, dtype=pl.Float64))
+            .otherwise(pl.col("pickup_dist"))
+            .alias("pickup_dist"),
+            pl.when(outside_hex)
+            .then(pl.lit(None, dtype=pl.Float64))
+            .otherwise(pl.col("pickup_lat"))
+            .alias("pickup_lat"),
+            pl.when(outside_hex)
+            .then(pl.lit(None, dtype=pl.Float64))
+            .otherwise(pl.col("pickup_lon"))
+            .alias("pickup_lon"),
         )
 
         layer_file = {"cycling": "cycling", "car": "car"}.get(layer, layer)
