@@ -25,6 +25,9 @@ For each city it produces, under ``data/<timestamp>/``:
     ``stop_nodes.parquet``     ``stop_idx:u32, osm_id:u64, snap_dist_m:f64`` -- stop -> nearest walking
                                node within ``[gtfs] max_snap_distance_m`` (matched in Rust,
                                ``src/rs/gtfs_matcher.rs``); unmatched stops are absent
+``gtfs_clean/<city>.zip``      cropped GTFS feed; with ``[gtfs] use_pfaedle`` it also has
+                               ``shapes.txt`` (pfaedle map-matching), used only by the
+                               route maps to draw PT legs along track/street
 
 All OSM extraction goes through the osmtools crate via the `mcr_py` bindings
 (`load_osm_walking`/`load_osm_cycling`/`load_osm_driving`/`load_osm_pois`/
@@ -63,7 +66,6 @@ GTFS_TIME_START = "01.01.1970-00:00:00 +0200"
 GTFS_TIME_END = "01.01.2050-00:00:00 +0200"
 
 
-
 def fetch_gbfs_to_parquet(gbfs_url: str, target_path: pathlib.Path) -> None:
     """Snapshot a GBFS free-bike-status feed to parquet (raw, optional)."""
     fs = HTTPFileSystem()
@@ -84,6 +86,10 @@ def load_data_for_city(
     gtfs_timestamp: str,
     timestamp: str,
     max_snap_distance_m: float,
+    *,
+    use_pfaedle: bool = False,
+    pfaedle_bin: str = "pfaedle",
+    pfaedle_config: typing.Union[pathlib.Path, None] = None,
     gbfs_url: typing.Union[str, None] = None,
     now: typing.Union[str, None] = None,
 ) -> None:
@@ -134,7 +140,12 @@ def load_data_for_city(
         node_dfs["walking"].select(["osm_id", "lat", "long"]),
     )
     build_start_nodes(
-        node_dfs, geometa, H3_RESOLUTION, city_name_german_alt.lower(), start_nodes_dir, walking_graph
+        node_dfs,
+        geometa,
+        H3_RESOLUTION,
+        city_name_german_alt.lower(),
+        start_nodes_dir,
+        walking_graph,
     )
 
     prepare_gtfs(
@@ -144,13 +155,20 @@ def load_data_for_city(
         gtfs_out_dir,
         time_start=datetime.datetime.strptime(GTFS_TIME_START, "%d.%m.%Y-%H:%M:%S %z"),
         time_end=datetime.datetime.strptime(GTFS_TIME_END, "%d.%m.%Y-%H:%M:%S %z"),
+        shapes_osm_file=(
+            osm_path / f"{city_name_german_alt.lower()}.osm.pbf" if use_pfaedle else None
+        ),
+        pfaedle_bin=pfaedle_bin,
+        pfaedle_config=pfaedle_config,
     )
     write_stop_nodes(gtfs_out_dir, node_dfs["walking"], max_snap_distance_m)
 
     if gbfs_url is not None:
         fetch_gbfs_to_parquet(gbfs_url, gbfs_path)
 
-    with mcr_py.utils.logger.Timed.info(f"Visualizing pipeline data for {city_name_german_alt}"):
+    with mcr_py.utils.logger.Timed.info(
+        f"Visualizing pipeline data for {city_name_german_alt}"
+    ):
         visualize_pipeline_data(
             geometa=geometa,
             graph_dir=graph_dir,
@@ -179,5 +197,10 @@ if __name__ == "__main__":
             crs_sink_name=settings["geography"]["crs_sink_name"],
             gtfs_timestamp=settings["gtfs"]["timestamp"],
             max_snap_distance_m=settings["gtfs"]["max_snap_distance_m"],
+            use_pfaedle=settings["gtfs"].get("use_pfaedle", False),
+            pfaedle_bin=settings["gtfs"].get("pfaedle_bin", "pfaedle"),
+            pfaedle_config=(
+                pathlib.Path(cfg) if (cfg := settings["gtfs"].get("pfaedle_config")) else None
+            ),
             gbfs_url=settings["city"][city].get("gbfs_url", None),
         )
