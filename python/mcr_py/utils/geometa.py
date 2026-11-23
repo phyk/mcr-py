@@ -18,6 +18,7 @@ from mcr_py.utils import cache
 
 _OSM_CRS = "EPSG:4326"
 
+
 class Buffering(Enum):
     """
     Enum class for buffering options.

@@ -8,6 +8,7 @@ STOP_TIMES_KEY = "stop_times"
 STOPS_KEY = "stops"
 CALENDAR_KEY = "calendar"
 ROUTES_KEY = "routes"
+AGENCY_KEY = "agency"
 
 
 # GTFS data keys
