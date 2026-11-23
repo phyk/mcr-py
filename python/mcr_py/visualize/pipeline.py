@@ -1,4 +1,5 @@
 """Pipeline-data visualization as an interactive lonboard/deck.gl map."""
+
 import json
 import pathlib
 import re
@@ -44,10 +45,12 @@ def visualize_pipeline_data(
     # Parallel list: name, CSS color, initial visibility
     layer_meta: list[tuple[str, str, bool]] = []
 
-    def _add(layer: lonboard.BaseLayer, name: str, rgba: list[int], visible: bool = True) -> None:
+    def _add(
+        layer: lonboard.BaseLayer, name: str, rgba: list[int], visible: bool = True
+    ) -> None:
         layers.append(layer)
         r, g, b, a = rgba
-        layer_meta.append((name, f"rgba({r},{g},{b},{a/255:.2f})", visible))
+        layer_meta.append((name, f"rgba({r},{g},{b},{a / 255:.2f})", visible))
 
     # Boundaries
     for lyr, name, rgba in _boundary_layers(geometa):
@@ -66,7 +69,12 @@ def visualize_pipeline_data(
             edges = pl.read_parquet(edge_path)
             lyr = _network_layer(layer_name, nodes, edges)
             if lyr is not None:
-                _add(lyr, f"Network: {layer_name}", _NET_COLOR.get(layer_name, [0, 0, 0, 160]), visible=False)
+                _add(
+                    lyr,
+                    f"Network: {layer_name}",
+                    _NET_COLOR.get(layer_name, [0, 0, 0, 160]),
+                    visible=False,
+                )
 
     # GTFS stop -> walking node matching (stop_nodes.parquet)
     walking_nodes_path = graph_dir / "walking_nodes.parquet"
@@ -164,13 +172,19 @@ def visualize_pipeline_data(
 # Layer builders
 # ---------------------------------------------------------------------------
 
+
 def _boundary_layers(
     geometa: GeoMeta,
 ) -> list[tuple[lonboard.PolygonLayer, str, list[int]]]:
     result = []
     for wkt, name, fill_rgba, line_rgba in [
         (geometa.boundary_wkt, "Boundary (buffered)", [30, 64, 175, 15], [30, 64, 175, 180]),
-        (geometa.unbuffered_boundary_wkt, "Boundary (unbuffered)", [30, 58, 95, 20], [30, 58, 95, 220]),
+        (
+            geometa.unbuffered_boundary_wkt,
+            "Boundary (unbuffered)",
+            [30, 58, 95, 20],
+            [30, 58, 95, 220],
+        ),
     ]:
         shape = shapely.from_wkt(wkt)
         gdf = gpd.GeoDataFrame(geometry=[shape], crs="EPSG:4326")
@@ -192,8 +206,7 @@ def _network_layer(
     edges: pl.DataFrame,
 ) -> lonboard.PathLayer | None:
     coords: dict[int, tuple[float, float]] = {
-        row["osm_id"]: (row["lat"], row["long"])
-        for row in nodes.iter_rows(named=True)
+        row["osm_id"]: (row["lat"], row["long"]) for row in nodes.iter_rows(named=True)
     }
     geometries = []
     for edge in edges.iter_rows(named=True):
@@ -233,12 +246,11 @@ def _stop_node_links_layer(
     walking_nodes: pl.DataFrame,
 ) -> lonboard.PathLayer | None:
     """One short line per matched GTFS stop, from the stop to its walking node."""
-    links = (
-        stop_nodes.join(stops.select("stop_idx", "stop_lat", "stop_lon"), on="stop_idx")
-        .join(
-            walking_nodes.select(pl.col("osm_id").cast(pl.UInt64), "lat", "long"),
-            on="osm_id",
-        )
+    links = stop_nodes.join(
+        stops.select("stop_idx", "stop_lat", "stop_lon"), on="stop_idx"
+    ).join(
+        walking_nodes.select(pl.col("osm_id").cast(pl.UInt64), "lat", "long"),
+        on="osm_id",
     )
     if links.is_empty():
         return None
@@ -247,7 +259,10 @@ def _stop_node_links_layer(
         for r in links.iter_rows(named=True)
     ]
     gdf = gpd.GeoDataFrame(
-        {"stop_idx": links["stop_idx"].to_list(), "snap_dist_m": links["snap_dist_m"].to_list()},
+        {
+            "stop_idx": links["stop_idx"].to_list(),
+            "snap_dist_m": links["snap_dist_m"].to_list(),
+        },
         geometry=geometries,
         crs="EPSG:4326",
     )
@@ -299,9 +314,7 @@ def _gtfs_routes_layer(
     }
     links = (
         stop_times.sort(["trip_idx", "stop_sequence"])
-        .with_columns(
-            pl.col("stop_idx").shift(-1).over("trip_idx").alias("next_stop_idx")
-        )
+        .with_columns(pl.col("stop_idx").shift(-1).over("trip_idx").alias("next_stop_idx"))
         .filter(pl.col("next_stop_idx").is_not_null())
         .select(pl.col("stop_idx").cast(pl.UInt32), pl.col("next_stop_idx").cast(pl.UInt32))
         .unique()
@@ -327,6 +340,7 @@ def _gtfs_routes_layer(
 # HTML post-processing: inject toggle panel + legend
 # ---------------------------------------------------------------------------
 
+
 def _inject_controls(html: str, layer_meta: list[tuple[str, str, bool]]) -> str:
     """Parse lonboard HTML widget state, match model IDs to layer_meta, inject UI."""
     state_match = re.search(
@@ -351,7 +365,7 @@ def _inject_controls(html: str, layer_meta: list[tuple[str, str, bool]]) -> str:
         # window.__lbMap is set before the deck.gl canvas is created.  The render
         # wrapper works for both sync and async render functions.
         esm = s.get("_esm", "")
-        export_m = re.search(r'export\{(\w+) as default\}', esm)
+        export_m = re.search(r"export\{(\w+) as default\}", esm)
         if export_m:
             var_name = export_m.group(1)
             patch = (
@@ -395,7 +409,7 @@ def _panel_html(entries: list[tuple[str, str, str, bool]]) -> str:
         rows.append(
             f'<div class="lb-row">'
             f'<input type="checkbox" id="lb-{safe_id}" {checked} '
-            f'onchange="lbToggle(\'{model_id}\', this.checked)">'
+            f"onchange=\"lbToggle('{model_id}', this.checked)\">"
             f'<span class="lb-swatch" style="background:{css_color}"></span>'
             f'<label for="lb-{safe_id}">{name}</label>'
             f"</div>"

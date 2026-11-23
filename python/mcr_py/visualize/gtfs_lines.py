@@ -6,16 +6,25 @@ The indexed parquets under ``gtfs_clean/<city>/`` only carry dense integers
 ``stops.txt``. ``load_gtfs_lines`` re-runs ``mcr_py.gtfs.clean.clean`` on that
 zip and replays the id -> idx assignment of ``mcr_py.gtfs.index`` to attach a
 line name and a vehicle type to every ``route_idx``.
+
+If the zip has a ``shapes.txt`` (added by pfaedle, see ``mcr_py.gtfs.shapes``),
+each route also gets the shape of its first trip, so legs can be drawn along the
+actual track/street (``GtfsLines.leg_shape``).
 """
 
 from __future__ import annotations
 
 import pathlib
-from dataclasses import dataclass
+import zipfile
+from dataclasses import dataclass, field
+from functools import cached_property
 
 import polars as pl
+from shapely.geometry import LineString, Point
+from shapely.ops import substring
 
-from mcr_py.gtfs import clean
+from mcr_py.gtfs import archive, clean
+from mcr_py.gtfs.shapes import SHAPES_FILE
 from mcr_py.gtfs.snap import STOP_NODES_FILE
 from mcr_py.utils import key
 
@@ -79,11 +88,49 @@ class GtfsLines:
     stops:        stop_idx, stop_lat, stop_lon, stop_name
     routes:       route_idx, line, type   (``line`` = route_short_name)
     route_stops:  route_idx -> ordered stop_idx list (from the first trip of the route)
+    route_shapes: route_idx -> shape (lon/lat LineString) of that same first trip;
+                  empty when the feed has no ``shapes.txt``
     """
 
     stops: pl.DataFrame
     routes: pl.DataFrame
     route_stops: dict[int, list[int]]
+    route_shapes: dict[int, LineString] = field(default_factory=dict)
+    _offsets: dict[int, list[float]] = field(default_factory=dict, repr=False)
+
+    def leg_shape(self, route_idx: int, start: int, end: int) -> LineString | None:
+        """Shape of `route_idx` between its `start`-th and `end`-th stop, if known."""
+        line = self.route_shapes.get(route_idx)
+        if line is None:
+            return None
+        if route_idx not in self._offsets:
+            self._offsets[route_idx] = self._stop_offsets(route_idx, line)
+        offsets = self._offsets[route_idx]
+        piece = substring(line, offsets[start], offsets[end])
+        return piece if isinstance(piece, LineString) and piece.length > 0 else None
+
+    def _stop_offsets(self, route_idx: int, line: LineString) -> list[float]:
+        """Distance along `line` of each stop of the route, non-decreasing.
+
+        Each stop is projected onto the remainder of the shape after the previous
+        stop, so loops and out-and-back shapes resolve to the right pass.
+        """
+        offsets, prev = [], 0.0
+        for s in self.route_stops[route_idx]:
+            rest = substring(line, prev, line.length)
+            if isinstance(rest, LineString) and rest.length > 0:
+                prev += rest.project(Point(self._stop_lonlat[s]))
+            offsets.append(prev)
+        return offsets
+
+    @cached_property
+    def _stop_lonlat(self) -> dict[int, tuple[float, float]]:
+        return {
+            idx: (lon, lat)
+            for idx, lon, lat in self.stops.select(
+                "stop_idx", "stop_lon", "stop_lat"
+            ).iter_rows()
+        }
 
 
 def load_gtfs_lines(gtfs_dir: pathlib.Path) -> GtfsLines:
@@ -134,7 +181,50 @@ def load_gtfs_lines(gtfs_dir: pathlib.Path) -> GtfsLines:
         .agg(pl.col("stop_idx"))
     )
     route_stops = dict(zip(seq["route_idx"].to_list(), seq["stop_idx"].to_list(), strict=True))
-    return GtfsLines(stops=stops, routes=routes, route_stops=route_stops)
+    route_shapes = _load_route_shapes(zip_path, trips_df, route_ids, first_trip)
+    return GtfsLines(
+        stops=stops, routes=routes, route_stops=route_stops, route_shapes=route_shapes
+    )
+
+
+def _load_route_shapes(
+    zip_path: pathlib.Path,
+    trips_df: pl.DataFrame,
+    route_ids: pl.DataFrame,
+    first_trip: pl.DataFrame,
+) -> dict[int, LineString]:
+    """route_idx -> shape of the route's first trip; empty without ``shapes.txt``."""
+    with zipfile.ZipFile(zip_path) as zf:
+        if SHAPES_FILE not in zf.namelist() or "shape_id" not in trips_df.columns:
+            return {}
+        shapes_df = archive.read_file(zf, SHAPES_FILE)
+
+    # Same trip_id -> trip_idx assignment as `gtfs_to_indexed_parquet`.
+    trip_shape = (
+        trips_df.select("trip_id", "route_id", pl.col("shape_id").cast(pl.String))
+        .join(route_ids, on="route_id", how="inner")
+        .sort("trip_id")
+        .with_row_index("trip_idx")
+        .with_columns(pl.col("trip_idx").cast(pl.UInt32))
+        .join(first_trip, on="trip_idx", how="inner")
+        .drop_nulls("shape_id")
+    )
+    lines = {
+        sid: LineString(list(zip(lons, lats, strict=True)))
+        for sid, lons, lats in (
+            shapes_df.with_columns(pl.col("shape_id").cast(pl.String))
+            .sort("shape_id", "shape_pt_sequence")
+            .group_by("shape_id", maintain_order=True)
+            .agg("shape_pt_lon", "shape_pt_lat")
+            .filter(pl.col("shape_pt_lon").list.len() >= 2)
+            .iter_rows()
+        )
+    }
+    return {
+        ridx: lines[sid]
+        for ridx, sid in trip_shape.select("route_idx", "shape_id").iter_rows()
+        if sid in lines
+    }
 
 
 def connections_in_cells(
@@ -146,7 +236,9 @@ def connections_in_cells(
 
     One row per unordered stop pair and vehicle type, with the sorted, comma-joined
     ``lines`` that serve it. Columns: type, lines, a_lat, a_lon, b_lat, b_lon,
-    a_name, b_name.
+    a_name, b_name, coords. ``coords`` is the [lon, lat] geometry of the connection,
+    cut from the shape of a serving route (see ``GtfsLines.leg_shape``), or just the
+    two stops when no serving route has a shape.
     """
     import h3
 
@@ -161,11 +253,16 @@ def connections_in_cells(
     type_of = dict(zip(gtfs.routes["route_idx"], gtfs.routes["type"], strict=True))
 
     pairs: dict[tuple[int, int, str], set[str]] = {}
+    # One (route_idx, position of a) per pair whose route has a shape, for the geometry.
+    shaped_hop: dict[tuple[int, int, str], tuple[int, int]] = {}
     for ridx, stop_list in gtfs.route_stops.items():
         vehicle = type_of[ridx]
-        for a, b in zip(stop_list, stop_list[1:], strict=False):
+        for i, (a, b) in enumerate(zip(stop_list, stop_list[1:], strict=False)):
             if a in in_area and b in in_area and a != b:
-                pairs.setdefault((min(a, b), max(a, b), vehicle), set()).add(line_of[ridx])
+                pair = (min(a, b), max(a, b), vehicle)
+                pairs.setdefault(pair, set()).add(line_of[ridx])
+                if ridx in gtfs.route_shapes:
+                    shaped_hop.setdefault(pair, (ridx, i))
 
     pos = {
         idx: (lat, lon, name)
@@ -175,6 +272,13 @@ def connections_in_cells(
     }
     rows = []
     for (a, b, vehicle), lines in pairs.items():
+        hop = shaped_hop.get((a, b, vehicle))
+        geom = gtfs.leg_shape(hop[0], hop[1], hop[1] + 1) if hop else None
+        coords = (
+            [list(c) for c in geom.coords]
+            if geom is not None
+            else [[pos[a][1], pos[a][0]], [pos[b][1], pos[b][0]]]
+        )
         rows.append(
             {
                 "type": vehicle,
@@ -185,6 +289,7 @@ def connections_in_cells(
                 "b_lat": pos[b][0],
                 "b_lon": pos[b][1],
                 "b_name": pos[b][2],
+                "coords": coords,
             }
         )
     return pl.DataFrame(
@@ -198,6 +303,7 @@ def connections_in_cells(
             "b_lat": pl.Float64,
             "b_lon": pl.Float64,
             "b_name": pl.String,
+            "coords": pl.List(pl.List(pl.Float64)),
         },
     )
 
@@ -236,25 +342,44 @@ class LegMatcher:
         ``lines`` is the comma-joined candidate lines (several if the timetable alone
         can't tell them apart); ``type`` is the single vehicle type or ``/``-joined.
         """
-        node_stops = [self._node_stops.get(n, set()) for n in node_ids]
-        if not node_stops or any(not s for s in node_stops):
-            return "?", "Other"
-        cands = set.intersection(
-            *(set().union(*(self._stop_routes.get(s, set()) for s in stops)) for stops in node_stops)
-        )
-        matched = [r for r in cands if self._visits_in_order(r, node_stops)]
+        matched = self._matched_routes(node_ids)
         if not matched:
             return "?", "Other"
         lines = sorted({self._line_type[r][0] for r in matched}, key=_natural_key)
         types = sorted({self._line_type[r][1] for r in matched})
         return ", ".join(lines), "/".join(types)
 
-    def _visits_in_order(self, ridx: int, node_stops: list[set[int]]) -> bool:
-        stop_list = self._gtfs.route_stops[ridx]
-        i = 0
-        for s in stop_list:
-            if s in node_stops[i]:
-                i += 1
-                if i == len(node_stops):
-                    return True
-        return False
+    def shape(self, node_ids: list[int]) -> LineString | None:
+        """Track/street geometry of a leg, cut from the first matched route's shape.
+
+        ``None`` when no matched route has a shape (e.g. the feed has no ``shapes.txt``).
+        """
+        for ridx, positions in sorted(self._matched_routes(node_ids).items()):
+            geom = self._gtfs.leg_shape(ridx, positions[0], positions[-1])
+            if geom is not None:
+                return geom
+        return None
+
+    def _matched_routes(self, node_ids: list[int]) -> dict[int, list[int]]:
+        """route_idx -> positions in its stop list of the leg's stops, for every route
+        that visits them in order."""
+        node_stops = [self._node_stops.get(n, set()) for n in node_ids]
+        if not node_stops or any(not s for s in node_stops):
+            return {}
+        cands = set.intersection(
+            *(
+                set().union(*(self._stop_routes.get(s, set()) for s in stops))
+                for stops in node_stops
+            )
+        )
+        return {r: pos for r in cands if (pos := self._positions(r, node_stops)) is not None}
+
+    def _positions(self, ridx: int, node_stops: list[set[int]]) -> list[int] | None:
+        """Positions in the route's stop list where it visits `node_stops` in order."""
+        positions: list[int] = []
+        for i, s in enumerate(self._gtfs.route_stops[ridx]):
+            if s in node_stops[len(positions)]:
+                positions.append(i)
+                if len(positions) == len(node_stops):
+                    return positions
+        return None

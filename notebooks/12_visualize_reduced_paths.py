@@ -66,6 +66,7 @@ if __name__ == "__main__":
                     output_path=viz_dir / f"{city_name}_routes_{cell_id}.html",
                     zoom=13,
                     gtfs_dir=base_directory / "gtfs_clean" / city_name,
+                    pt_start_times=settings["modes"]["public_transport"]["start_times"],
                 )
             except ValueError as e:
                 rlog.warning(f"[{city_name}] Skipping {cell_id}: {e}")
