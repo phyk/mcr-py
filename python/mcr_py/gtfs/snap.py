@@ -25,9 +25,7 @@ def write_stop_nodes(
     stops = pl.read_parquet(gtfs_dir / "stops.parquet")
     matched = match_gtfs_stops_to_nodes(
         stops.select("stop_idx", "stop_lat", "stop_lon"),
-        walking_nodes.select(
-            pl.col("osm_id").cast(pl.UInt64), "lat", "long"
-        ),
+        walking_nodes.select(pl.col("osm_id").cast(pl.UInt64), "lat", "long"),
         max_snap_distance_m,
     )
     out = gtfs_dir / STOP_NODES_FILE

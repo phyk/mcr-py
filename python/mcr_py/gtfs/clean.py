@@ -50,20 +50,17 @@ def clean(gtfs_zip_path: pathlib.Path) -> dict[str, pl.DataFrame]:
     with Timed.debug("Normalising GTFS data"):
         stops_df = stops_df.unique(subset="stop_id")
         trips_df = trips_df.unique(subset="trip_id")
-        stop_times_df = (
-            stop_times_df.with_columns(
-                pl.coalesce(
-                    _gtfs_time_to_secs_expr("arrival_time"),
-                    _gtfs_time_to_secs_expr("departure_time"),
-                ).alias("arrival_secs"),
-                pl.coalesce(
-                    _gtfs_time_to_secs_expr("departure_time"),
-                    _gtfs_time_to_secs_expr("arrival_time"),
-                ).alias("departure_secs"),
-                pl.col("stop_sequence").cast(pl.UInt32),
-            )
-            .drop_nulls(subset=["arrival_secs", "departure_secs"])
-        )
+        stop_times_df = stop_times_df.with_columns(
+            pl.coalesce(
+                _gtfs_time_to_secs_expr("arrival_time"),
+                _gtfs_time_to_secs_expr("departure_time"),
+            ).alias("arrival_secs"),
+            pl.coalesce(
+                _gtfs_time_to_secs_expr("departure_time"),
+                _gtfs_time_to_secs_expr("arrival_time"),
+            ).alias("departure_secs"),
+            pl.col("stop_sequence").cast(pl.UInt32),
+        ).drop_nulls(subset=["arrival_secs", "departure_secs"])
 
     return {
         key.TRIPS_KEY: trips_df,

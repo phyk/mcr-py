@@ -4,6 +4,7 @@ import zipfile
 import polars as pl
 
 from mcr_py.utils.key import (
+    AGENCY_KEY,
     STOP_TIMES_KEY,
     STOPS_KEY,
     TRIPS_KEY,
@@ -26,6 +27,7 @@ TRIPS_FILE = get_gtfs_filename(TRIPS_KEY)
 STOP_TIMES_FILE = get_gtfs_filename(STOP_TIMES_KEY)
 CALENDAR_FILE = get_gtfs_filename("calendar")
 ROUTES_FILE = get_gtfs_filename("routes")
+AGENCY_FILE = get_gtfs_filename(AGENCY_KEY)
 
 
 EXPECTED_FILES = [
@@ -35,6 +37,9 @@ EXPECTED_FILES = [
     CALENDAR_FILE,
     ROUTES_FILE,
 ]
+# Read when present; not needed by our algorithms, but required by GTFS
+# consumers such as pfaedle.
+OPTIONAL_FILES = [AGENCY_FILE]
 
 
 def read_dfs(gtfs_zip_path: pathlib.Path) -> dict[str, pl.DataFrame]:
@@ -55,13 +60,22 @@ def read_dfs(gtfs_zip_path: pathlib.Path) -> dict[str, pl.DataFrame]:
                 msg = f"Expected file {expected_file} not in zip file"
                 raise Exception(msg)
 
-        for file in EXPECTED_FILES:
+        for file in EXPECTED_FILES + [f for f in OPTIONAL_FILES if f in contained]:
             df = read_file(zip_ref, file)
             # GTFS ids are strings by spec, but CSV inference reads purely
             # numeric ids (e.g. Cologne route ids) as integers, which then
             # break string concatenation/joins downstream. Coerce them here.
             id_columns = [
-                c for c in ("stop_id", "route_id", "trip_id", "service_id") if c in df.columns
+                c
+                for c in (
+                    "stop_id",
+                    "route_id",
+                    "trip_id",
+                    "service_id",
+                    "agency_id",
+                    "parent_station",
+                )
+                if c in df.columns
             ]
             if id_columns:
                 df = df.with_columns(pl.col(id_columns).cast(pl.String))

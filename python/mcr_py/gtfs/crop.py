@@ -70,6 +70,7 @@ def crop(
     trips_df, calendar_df = crop_trips(trips_df, calendar_df, time_start, time_end)
     stop_times_df = reconcile_stop_times_with_trips(stop_times_df, trips_df)
     stops_df = reconcile_stops_with_stop_times(stops_df, stop_times_df)
+    stops_df = add_parent_stations(stops_df, dfs[key.STOPS_KEY])
 
     rlog.debug(
         f"""
@@ -87,16 +88,17 @@ def crop(
         # of stops: {len(stops_df)} ({len(stops_df) / n_stops:.2%})"""
     )
 
-    archive.write_dfs(
-        {
-            key.TRIPS_KEY: trips_df,
-            key.STOP_TIMES_KEY: stop_times_df,
-            key.STOPS_KEY: stops_df,
-            key.CALENDAR_KEY: calendar_df,
-            key.ROUTES_KEY: routes_df,  # todo this is not being cropped, but is small anyways
-        },
-        output,
-    )
+    out_dfs = {
+        key.TRIPS_KEY: trips_df,
+        key.STOP_TIMES_KEY: stop_times_df,
+        key.STOPS_KEY: stops_df,
+        key.CALENDAR_KEY: calendar_df,
+        key.ROUTES_KEY: routes_df,  # todo this is not being cropped, but is small anyways
+    }
+    if key.AGENCY_KEY in dfs:
+        # Kept so the cropped feed stays valid GTFS (pfaedle requires agency.txt).
+        out_dfs[key.AGENCY_KEY] = dfs[key.AGENCY_KEY]
+    archive.write_dfs(out_dfs, output)
 
 
 def reconcile_trips_and_stop_times_with_stops(
@@ -194,3 +196,30 @@ def reconcile_stops_with_stop_times(
     stops_df = stops_df.filter(pl.col(key.STOP_ID_KEY).is_in(stop_ids.implode()))
 
     return stops_df
+
+
+def add_parent_stations(
+    stops_df: pl.DataFrame,
+    all_stops_df: pl.DataFrame,
+) -> pl.DataFrame:
+    """
+    Adds the parent stations referenced by `stops_df` back from `all_stops_df`.
+
+    Stations (``location_type=1``) never appear in stop times, so cropping drops
+    them while keeping their platforms, leaving dangling ``parent_station`` ids
+    that strict GTFS readers (e.g. pfaedle) reject. Downstream cleaning removes
+    them again (``clean.remove_unused_stops``).
+
+    :param stops_df: pl.DataFrame - The cropped stops DataFrame.
+    :param all_stops_df: pl.DataFrame - The uncropped stops DataFrame.
+    :returns: pl.DataFrame - `stops_df` plus the parent stations it references.
+    """
+    if "parent_station" not in stops_df.columns:
+        return stops_df
+    parent_ids = stops_df.get_column("parent_station").drop_nulls().unique()
+    parents = all_stops_df.filter(
+        pl.col(key.STOP_ID_KEY).is_in(parent_ids.implode())
+        & ~pl.col(key.STOP_ID_KEY).is_in(stops_df.get_column(key.STOP_ID_KEY).implode())
+    )
+    # Column dtypes can differ between the two reads (CSV inference), hence relaxed.
+    return pl.concat([stops_df, parents.select(stops_df.columns)], how="vertical_relaxed")
