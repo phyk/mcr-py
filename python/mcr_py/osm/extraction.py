@@ -88,7 +88,11 @@ def extract_networks(
         )
         # mcr-rust's car layer is osmtools' driving network.
         driving_nodes = driving_nodes.select(["osm_id", "lat", "long"])
-        driving_edges = driving_edges.select(["source_osm", "dest_osm", "length"])
+        # speed_kmh: per-edge free-flow speed (maxspeed / road class) from osmtools.
+        edge_cols = ["source_osm", "dest_osm", "length"]
+        if "speed_kmh" in driving_edges.columns:
+            edge_cols.append("speed_kmh")
+        driving_edges = driving_edges.select(edge_cols)
         driving_nodes.write_parquet(graph_dir / "car_nodes.parquet")
         driving_edges.write_parquet(graph_dir / "car_edges.parquet")
 
