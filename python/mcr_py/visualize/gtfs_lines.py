@@ -19,6 +19,7 @@ import zipfile
 from dataclasses import dataclass, field
 from functools import cached_property
 
+import numpy as np
 import polars as pl
 from shapely.geometry import LineString, Point
 from shapely.ops import substring
@@ -90,12 +91,16 @@ class GtfsLines:
     route_stops:  route_idx -> ordered stop_idx list (from the first trip of the route)
     route_shapes: route_idx -> shape (lon/lat LineString) of that same first trip;
                   empty when the feed has no ``shapes.txt``
+    route_shape_ids: route_idx -> GTFS ``shape_id`` of that shape
     """
 
     stops: pl.DataFrame
     routes: pl.DataFrame
     route_stops: dict[int, list[int]]
     route_shapes: dict[int, LineString] = field(default_factory=dict)
+    route_shape_ids: dict[int, str] = field(default_factory=dict)
+    # Distance along the shape of each stop of the route, from the feed's
+    # ``shape_dist_traveled``; routes without it are projected on first use.
     _offsets: dict[int, list[float]] = field(default_factory=dict, repr=False)
 
     def leg_shape(self, route_idx: int, start: int, end: int) -> LineString | None:
@@ -181,22 +186,33 @@ def load_gtfs_lines(gtfs_dir: pathlib.Path) -> GtfsLines:
         .agg(pl.col("stop_idx"))
     )
     route_stops = dict(zip(seq["route_idx"].to_list(), seq["stop_idx"].to_list(), strict=True))
-    route_shapes = _load_route_shapes(zip_path, trips_df, route_ids, first_trip)
+    shapes, shape_ids, offsets = _load_route_shapes(
+        zip_path, trips_df, dfs[key.STOP_TIMES_KEY], route_ids, first_trip
+    )
     return GtfsLines(
-        stops=stops, routes=routes, route_stops=route_stops, route_shapes=route_shapes
+        stops=stops,
+        routes=routes,
+        route_stops=route_stops,
+        route_shapes=shapes,
+        route_shape_ids=shape_ids,
+        _offsets=offsets,
     )
 
 
 def _load_route_shapes(
     zip_path: pathlib.Path,
     trips_df: pl.DataFrame,
+    stop_times_df: pl.DataFrame,
     route_ids: pl.DataFrame,
     first_trip: pl.DataFrame,
-) -> dict[int, LineString]:
-    """route_idx -> shape of the route's first trip; empty without ``shapes.txt``."""
+) -> tuple[dict[int, LineString], dict[int, str], dict[int, list[float]]]:
+    """Shape, ``shape_id`` and stop offsets of each route's first trip, by route_idx.
+
+    All empty without ``shapes.txt``.
+    """
     with zipfile.ZipFile(zip_path) as zf:
         if SHAPES_FILE not in zf.namelist() or "shape_id" not in trips_df.columns:
-            return {}
+            return {}, {}, {}
         shapes_df = archive.read_file(zf, SHAPES_FILE)
 
     # Same trip_id -> trip_idx assignment as `gtfs_to_indexed_parquet`.
@@ -220,10 +236,54 @@ def _load_route_shapes(
             .iter_rows()
         )
     }
-    return {
-        ridx: lines[sid]
+    ids = {
+        ridx: sid
         for ridx, sid in trip_shape.select("route_idx", "shape_id").iter_rows()
         if sid in lines
+    }
+    offsets = _feed_offsets(shapes_df, stop_times_df, trip_shape, lines)
+    return {ridx: lines[sid] for ridx, sid in ids.items()}, ids, offsets
+
+
+def _feed_offsets(
+    shapes_df: pl.DataFrame,
+    stop_times_df: pl.DataFrame,
+    trip_shape: pl.DataFrame,
+    lines: dict[str, LineString],
+) -> dict[int, list[float]]:
+    """route_idx -> distance along its shape of each stop, from ``shape_dist_traveled``.
+
+    Unlike projecting the stops, this is exact where a shape passes a place twice.
+    Routes with missing values are left out.
+    """
+    dist = "shape_dist_traveled"
+    if dist not in shapes_df.columns or dist not in stop_times_df.columns:
+        return {}
+    # The feed's unit is arbitrary (pfaedle: metres), LineString lengths are degrees.
+    scales = {
+        sid: (np.array(dists, dtype=float), np.array(lines[sid].coords))
+        for sid, dists in shapes_df.with_columns(pl.col("shape_id").cast(pl.String))
+        .sort("shape_id", "shape_pt_sequence")
+        .group_by("shape_id", maintain_order=True)
+        .agg(pl.col(dist).cast(pl.Float64))
+        .iter_rows()
+        if sid in lines and None not in dists
+    }
+    lengths = {
+        sid: np.concatenate([[0.0], np.hypot(*np.diff(xy, axis=0).T).cumsum()])
+        for sid, (_, xy) in scales.items()
+    }
+    stop_dists = (
+        stop_times_df.select("trip_id", "stop_sequence", pl.col(dist).cast(pl.Float64))
+        .join(trip_shape.select("trip_id", "route_idx", "shape_id"), on="trip_id")
+        .sort("route_idx", "stop_sequence")
+        .group_by("route_idx", "shape_id", maintain_order=True)
+        .agg(dist)
+    )
+    return {
+        ridx: np.interp(dists, scales[sid][0], lengths[sid]).tolist()
+        for ridx, sid, dists in stop_dists.iter_rows()
+        if sid in scales and None not in dists
     }
 
 
