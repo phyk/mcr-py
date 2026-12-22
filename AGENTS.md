@@ -12,6 +12,7 @@ Structured multi-modal routing from N origins to N destinations. Multi-objective
 - `notebooks/` – runnable analysis scripts/config; `test/` – Python tests.
 
 ## Build / run
-`uv` is used for syncing and building.
-- Rebuild the extension after Rust changes: `TMPDIR=/home/ppeter/repo/mcr-py/tmp uv run maturin develop`
+`uv` is used for syncing and building. The Python extension is always built in release mode (uv builds it through maturin's PEP 517 backend).
 - Run a script while rebuilding the Rust core in one step: `uv run --reinstall python /path/to/notebook.py` (or a scratchpad script path).
+- Debug builds via `cargo` are only for testing the Rust crates (`cargo test` in `mcr-rust/`, `osmtools/`, ...).
+- All crates below `mcr-py/` share one target dir, `mcr-py/target/` (set in `.cargo/config.toml`).
