@@ -30,9 +30,9 @@ For each city it produces, under ``data/<timestamp>/``:
                                route maps to draw PT legs along track/street
 
 All OSM extraction goes through the osmtools crate via the `mcr_py` bindings
-(`load_osm_walking`/`load_osm_cycling`/`load_osm_driving`/`load_osm_pois`/
-`load_osm_boundary`); the PBF is downloaded once per city with
-`download_osm_data`.
+(`load_osm_networks` for walking/cycling/driving in one read of the PBF,
+`load_osm_pois`, `load_osm_boundary`); the PBF is downloaded once per city
+with `download_osm_data`.
 """
 
 import datetime

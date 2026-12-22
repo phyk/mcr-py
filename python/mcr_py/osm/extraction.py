@@ -5,12 +5,16 @@ import rustworkx as rx
 
 from mcr_py._mcr_py import (
     DownloadMode,
-    load_osm_cycling,
-    load_osm_driving,
+    load_osm_networks,
     load_osm_pois,
-    load_osm_walking,
 )
 from mcr_py.osm.graph import create_rx_graph, crop_graph_to_largest_component
+from mcr_py.osm.speeds import (
+    SPEED_COLUMNS,
+    car_speed_kmh,
+    cast_speed_class,
+    keep_fastest_parallel_edges,
+)
 from mcr_py.utils import logger
 from mcr_py.utils.geometa import GeoMeta
 
@@ -36,10 +40,19 @@ def extract_networks(
     archive = str(osm_path)
     out = str(cache_path)
 
-    with logger.Timed.info("Extracting walking network"):
-        walking_nodes, walking_edges = load_osm_walking(
-            city_id, hull, archive, out, mode=DownloadMode.LocalOnly
+    with logger.Timed.info("Loading walking, cycling and driving networks"):
+        # One read of the pbf for all three networks.
+        networks = load_osm_networks(
+            city_id,
+            hull,
+            cycling_reverse_edges=True,
+            archive_path=archive,
+            outpath=out,
+            mode=DownloadMode.LocalOnly,
         )
+
+    with logger.Timed.info("Extracting walking network"):
+        walking_nodes, walking_edges = networks["walking"]
         _nodes_rx, _edges_rx, _graph = create_rx_graph(walking_nodes, walking_edges)
         walking_nodes, walking_edges, walking_graph = crop_graph_to_largest_component(
             _graph, _nodes_rx, _edges_rx
@@ -61,14 +74,7 @@ def extract_networks(
         walking_edges.write_parquet(graph_dir / "walking_edges.parquet")
 
     with logger.Timed.info("Extracting cycling network"):
-        cycling_nodes, cycling_edges = load_osm_cycling(
-            city_id,
-            hull,
-            reverse_edges=True,
-            archive_path=archive,
-            outpath=out,
-            mode=DownloadMode.LocalOnly,
-        )
+        cycling_nodes, cycling_edges = networks["cycling"]
         _nodes_rx, _edges_rx, _graph = create_rx_graph(cycling_nodes, cycling_edges)
         cycling_nodes, cycling_edges, _ = crop_graph_to_largest_component(
             _graph, _nodes_rx, _edges_rx
@@ -79,8 +85,10 @@ def extract_networks(
         cycling_edges.write_parquet(graph_dir / "cycling_edges.parquet")
 
     with logger.Timed.info("Extracting driving network"):
-        driving_nodes, driving_edges = load_osm_driving(
-            city_id, hull, archive, out, mode=DownloadMode.LocalOnly
+        driving_nodes, driving_edges = networks["driving"]
+        # osmtools only classifies speed limits; km/h comes from German defaults.
+        driving_edges = keep_fastest_parallel_edges(
+            cast_speed_class(driving_edges).with_columns(car_speed_kmh())
         )
         _nodes_rx, _edges_rx, _graph = create_rx_graph(driving_nodes, driving_edges)
         driving_nodes, driving_edges, _ = crop_graph_to_largest_component(
@@ -88,11 +96,10 @@ def extract_networks(
         )
         # mcr-rust's car layer is osmtools' driving network.
         driving_nodes = driving_nodes.select(["osm_id", "lat", "long"])
-        # speed_kmh: per-edge free-flow speed (maxspeed / road class) from osmtools.
-        edge_cols = ["source_osm", "dest_osm", "length"]
-        if "speed_kmh" in driving_edges.columns:
-            edge_cols.append("speed_kmh")
-        driving_edges = driving_edges.select(edge_cols)
+        # speed_kmh is read by mcr-rust; the classification is kept to explain it.
+        driving_edges = driving_edges.select(
+            ["source_osm", "dest_osm", "length", "speed_kmh", *SPEED_COLUMNS]
+        )
         driving_nodes.write_parquet(graph_dir / "car_nodes.parquet")
         driving_edges.write_parquet(graph_dir / "car_edges.parquet")
 
