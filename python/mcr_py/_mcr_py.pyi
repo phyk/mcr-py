@@ -1,4 +1,4 @@
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import polars as pl
 
@@ -81,28 +81,14 @@ class DownloadMode:
 
 def run_mcr5(start_nodes: str, config: MCRConfig, graph: MCRGraph) -> None: ...
 def log_something() -> None: ...
-def load_osm_cycling(
+def load_osm_networks(
     city_name: str,
     geometry_vec: List[Tuple[float, float]],
-    reverse_edges: bool,
+    cycling_reverse_edges: bool,
     archive_path: str,
     outpath: str,
     mode: DownloadMode,
-) -> Tuple[pl.DataFrame, pl.DataFrame]: ...
-def load_osm_walking(
-    city_name: str,
-    geometry_vec: List[Tuple[float, float]],
-    archive_path: str,
-    outpath: str,
-    mode: DownloadMode,
-) -> Tuple[pl.DataFrame, pl.DataFrame]: ...
-def load_osm_driving(
-    city_name: str,
-    geometry_vec: List[Tuple[float, float]],
-    archive_path: str,
-    outpath: str,
-    mode: DownloadMode,
-) -> Tuple[pl.DataFrame, pl.DataFrame]: ...
+) -> Dict[str, Tuple[pl.DataFrame, pl.DataFrame]]: ...
 def download_osm_data(city_name: str, archive_path: str, mode: DownloadMode) -> str: ...
 def load_osm_boundary(
     city_name: str,
