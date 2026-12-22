@@ -1,0 +1,13 @@
+# Applies to every crate below mcr-py/ (cargo searches parent directories for config):
+# the root crate, reaching-work/, mcr-rust/, mcr-rust/mlc/ and osmtools/.
+
+[build]
+# One shared target dir, so polars & co. are compiled once instead of once per crate.
+# Relative paths here resolve against mcr-py/ (the parent of this .cargo/ dir).
+target-dir = "target"
+
+[target.aarch64-apple-darwin]
+# maturin adds these flags for Python extensions on macOS. Setting them for plain
+# cargo builds too keeps the flags identical, so cargo and maturin builds reuse
+# the same compiled dependencies instead of keeping a second copy of each.
+rustflags = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
